@@ -355,8 +355,8 @@ def to_excel(df: pd.DataFrame, cols_2dec=None) -> bytes:
 # sai apenas da mudança de interpretação.
 # --------------------------------------------------------------------------- #
 TESTES_SO_INTERPRETACAO = (
-    "HIV", "Anti-GAD", "Anti-HAV IgM", "Anti-HBc IgM", "Anti-HBs II",
-    "Anti-HCV II", "Anti-ILHOTA (ICA)", "Borrelia IgG", "Borrelia IgM",
+    "HIV", "Anti-GAD", "Anti-HAV IgM", "Anti-HBc II", "Anti-HBc IgM",
+    "Anti-HBs II", "Anti-HCV II", "Anti-ILHOTA (ICA)", "Borrelia IgG", "Borrelia IgM",
     "Caxumba IgG", "Caxumba IgM", "Chagas", "CMV IgG", "CMV IgM",
     "Epstein-Barr IgG", "Epstein-Barr IgM", "HBeAg", "HBsAg", "Herpes IgG",
     "Herpes IgM", "HTLV I-II", "Mycoplasma IgG", "Mycoplasma IgM",
