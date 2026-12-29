@@ -1147,9 +1147,12 @@ for _pos, (_equip, _todos_eq) in enumerate(grupos, start=1):
         # um 'Não' sugeriria que o erro total foi avaliado e passou.
         tab_eq["Excede ETM"] = [texto_excede_etm(e, p) for e, p
                                 in zip(tab_eq["Excede ETM"], tab_eq["Erro total %"])]
+        # 'Erro total %' também vira texto: o na_rep do Styler não chega ao
+        # st.dataframe, que mostraria um 'None' no lugar do traço.
+        tab_eq["Erro total %"] = tab_eq["Erro total %"].map(
+            lambda v: "—" if pd.isna(v) else f"{v:.2f}")
         st.markdown("**Detalhe por amostra**")
-        st.dataframe(tab_eq.style.format({"Erro total %": "{:.2f}", "Resultado 1": "{:.3f}",
-                                          "Resultado 2": "{:.3f}"}, na_rep="—")
+        st.dataframe(tab_eq.style.format({"Resultado 1": "{:.3f}", "Resultado 2": "{:.3f}"})
                      .map(_hl, subset=["Impacto"]),
                      use_container_width=True)
         tabelas_pdf.append((_equip, tab_eq))
