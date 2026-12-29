@@ -14,7 +14,8 @@ analítico (excede o ETM) e/ou clínico (muda a interpretação pelo IR).
 
 Sorologias e ensaios semiquantitativos (ver ``TESTES_SO_INTERPRETACAO``) são
 avaliados **somente pela interpretação**: o resultado é um índice, então o Erro
-Total Máximo não é aplicado nessas amostras.
+Total Máximo não é aplicado nessas amostras, e a interpretação sai como
+**Não Reagente / Indeterminado / Reagente** em vez de Baixo / Normal / Alto.
 
 Base de dados (colunas): Teste, Equipamento, ETM, IR.
 
@@ -222,6 +223,25 @@ def classificar_com_zc(valor, lo, hi, zc_lo, zc_hi):
     return classificar_ref(valor, lo, hi)
 
 
+# Rótulos das sorologias. O resultado é um índice, não uma concentração: o que
+# se informa não é se o valor está alto ou baixo, e sim se houve reação.
+REAGENTE = "Reagente"
+NAO_REAGENTE = "Não Reagente"
+INDETERMINADO = "Indeterminado"
+
+
+def classificar_sorologia(valor, lo, hi, zc_lo, zc_hi):
+    """
+    Interpretação dos testes de ``TESTES_SO_INTERPRETACAO``:
+    dentro do IR, 'Não Reagente'; dentro da zona cinza, 'Indeterminado';
+    fora do IR, 'Reagente'. Sem intervalo na base, '—'.
+    """
+    faixa = classificar_com_zc(valor, lo, hi, zc_lo, zc_hi)
+    if faixa in ("—", INDETERMINADO):
+        return faixa
+    return NAO_REAGENTE if faixa == "Normal" else REAGENTE
+
+
 _COLS_ESPERADAS = ("Teste", "ETM", "IR")
 
 
@@ -390,8 +410,11 @@ def analisar_bloco(entrada: pd.DataFrame, teste, etm, ir_txt, lo, hi, zc_lo=None
     if len(val) < 3:
         return None, len(val)
 
-    val["Interpretação R1"] = val["R1"].apply(lambda v: classificar_com_zc(v, lo, hi, zc_lo, zc_hi))
-    val["Interpretação R2"] = val["R2"].apply(lambda v: classificar_com_zc(v, lo, hi, zc_lo, zc_hi))
+    # Sorologias falam em Não Reagente / Indeterminado / Reagente; os demais
+    # testes continuam em Baixo / Normal / Alto.
+    _classificar = classificar_sorologia if so_interp else classificar_com_zc
+    val["Interpretação R1"] = val["R1"].apply(lambda v: _classificar(v, lo, hi, zc_lo, zc_hi))
+    val["Interpretação R2"] = val["R2"].apply(lambda v: _classificar(v, lo, hi, zc_lo, zc_hi))
     val["Mudou interpretação"] = ((val["Interpretação R1"] != val["Interpretação R2"])
                                   & (val["Interpretação R1"] != "—") & (val["Interpretação R2"] != "—"))
     _mud = np.asarray(val["Mudou interpretação"], dtype=bool)
@@ -1124,9 +1147,12 @@ for _pos, (_equip, _todos_eq) in enumerate(grupos, start=1):
         # um 'Não' sugeriria que o erro total foi avaliado e passou.
         tab_eq["Excede ETM"] = [texto_excede_etm(e, p) for e, p
                                 in zip(tab_eq["Excede ETM"], tab_eq["Erro total %"])]
+        # 'Erro total %' também vira texto: o na_rep do Styler não chega ao
+        # st.dataframe, que mostraria um 'None' no lugar do traço.
+        tab_eq["Erro total %"] = tab_eq["Erro total %"].map(
+            lambda v: "—" if pd.isna(v) else f"{v:.2f}")
         st.markdown("**Detalhe por amostra**")
-        st.dataframe(tab_eq.style.format({"Erro total %": "{:.2f}", "Resultado 1": "{:.3f}",
-                                          "Resultado 2": "{:.3f}"}, na_rep="—")
+        st.dataframe(tab_eq.style.format({"Resultado 1": "{:.3f}", "Resultado 2": "{:.3f}"})
                      .map(_hl, subset=["Impacto"]),
                      use_container_width=True)
         tabelas_pdf.append((_equip, tab_eq))
