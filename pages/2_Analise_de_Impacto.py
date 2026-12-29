@@ -12,6 +12,10 @@ e a sua própria tabela de amostras (código de barras, Resultado 1, Resultado 2
 Para cada amostra decide se a diferença entre os dois resultados tem impacto
 analítico (excede o ETM) e/ou clínico (muda a interpretação pelo IR).
 
+Sorologias e ensaios semiquantitativos (ver ``TESTES_SO_INTERPRETACAO``) são
+avaliados **somente pela interpretação**: o resultado é um índice, então o Erro
+Total Máximo não é aplicado nessas amostras.
+
 Base de dados (colunas): Teste, Equipamento, ETM, IR.
 
 Página do app DataSift (pasta ``pages/``). Também roda de forma independente com
@@ -321,8 +325,61 @@ def to_excel(df: pd.DataFrame, cols_2dec=None) -> bytes:
     return output.getvalue()
 
 
-def analisar_bloco(entrada: pd.DataFrame, teste, etm, ir_txt, lo, hi, zc_lo=None, zc_hi=None):
-    """Valida e avalia as amostras de um teste. Devolve (df_resultado, n_validas)."""
+# --------------------------------------------------------------------------- #
+# Testes avaliados SOMENTE pela interpretação
+#
+# São sorologias e ensaios semiquantitativos em que o resultado é um índice ou
+# uma razão: o que importa é a faixa em que ele cai (negativo, indeterminado,
+# positivo), não a diferença percentual entre as duas dosagens. Para esses, o
+# Erro Total Máximo não é aplicado — nem calculado, nem julgado — e o impacto
+# sai apenas da mudança de interpretação.
+# --------------------------------------------------------------------------- #
+TESTES_SO_INTERPRETACAO = (
+    "HIV", "Anti-GAD", "Anti-HAV IgM", "Anti-HBc IgM", "Anti-HBs II",
+    "Anti-HCV II", "Anti-ILHOTA (ICA)", "Borrelia IgG", "Borrelia IgM",
+    "Caxumba IgG", "Caxumba IgM", "Chagas", "CMV IgG", "CMV IgM",
+    "Epstein-Barr IgG", "Epstein-Barr IgM", "HBeAg", "HBsAg", "Herpes IgG",
+    "Herpes IgM", "HTLV I-II", "Mycoplasma IgG", "Mycoplasma IgM",
+    "Parvovirus IgG", "Parvovirus IgM", "Rubeola IgG", "Rubeola IgM",
+    "Sarampo IgG", "Sarampo IgM", "Syphilis", "TOXO IgG", "TOXO IgM",
+    "Varicella IgG", "Varicella IgM",
+)
+_SO_INTERPRETACAO_NORM = frozenset(t.strip().lower() for t in TESTES_SO_INTERPRETACAO)
+
+
+def so_interpretacao(teste) -> bool:
+    """True quando o teste é avaliado apenas pela interpretação (sem ETM)."""
+    return str(teste).strip().lower() in _SO_INTERPRETACAO_NORM
+
+
+NAO_SE_APLICA = "não se aplica"
+
+
+def texto_excede_etm(excede, erro_pct) -> str:
+    """
+    Como mostrar a coluna 'Excede ETM' nas tabelas e no PDF.
+
+    Sem erro total calculado (testes de interpretação), 'Não' daria a entender
+    que o critério analítico foi avaliado e passou — por isso 'não se aplica'.
+
+    Idempotente de propósito: a mesma tabela é usada na tela e no PDF, e aplicar
+    a conversão duas vezes não pode virar 'Sim' (bool('Não') é True).
+    """
+    if isinstance(excede, str):
+        return excede
+    if pd.isna(erro_pct):
+        return NAO_SE_APLICA
+    return "Sim" if bool(excede) else "Não"
+
+
+def analisar_bloco(entrada: pd.DataFrame, teste, etm, ir_txt, lo, hi, zc_lo=None, zc_hi=None,
+                   so_interp=False):
+    """
+    Valida e avalia as amostras de um teste. Devolve (df_resultado, n_validas).
+
+    Com ``so_interp=True`` o Erro Total Máximo não entra na conta: 'Erro total %'
+    fica vazio e o impacto depende só da mudança de interpretação.
+    """
     am = entrada.copy()
     am["Código de barras"] = am["Código de barras"].astype(str).str.strip()
     am["R1"] = normalizar_serie_numerica(am["Resultado 1"])
@@ -333,20 +390,32 @@ def analisar_bloco(entrada: pd.DataFrame, teste, etm, ir_txt, lo, hi, zc_lo=None
     if len(val) < 3:
         return None, len(val)
 
-    val["Erro total %"] = np.abs((val["R1"] / val["R2"]) - 1) * 100
-    val["Excede ETM"] = val["Erro total %"].abs() > etm if etm is not None else False
     val["Interpretação R1"] = val["R1"].apply(lambda v: classificar_com_zc(v, lo, hi, zc_lo, zc_hi))
     val["Interpretação R2"] = val["R2"].apply(lambda v: classificar_com_zc(v, lo, hi, zc_lo, zc_hi))
     val["Mudou interpretação"] = ((val["Interpretação R1"] != val["Interpretação R2"])
                                   & (val["Interpretação R1"] != "—") & (val["Interpretação R2"] != "—"))
-    _exc = np.asarray(val["Excede ETM"], dtype=bool)
     _mud = np.asarray(val["Mudou interpretação"], dtype=bool)
-    val["Impacto"] = np.select(
-        [_exc & _mud, _exc & ~_mud, ~_exc & _mud],
-        ["Erro total e Interpretação discordantes, realizar análise crítica",
-         "Erro total discordante, realizar análise crítica",
-         "Interpretação discordante, realizar análise crítica"],
-        default="Sem impacto")
+
+    if so_interp:
+        # 'Excede ETM' fica False (e não vazio) porque a coluna é somada nas
+        # métricas da seção 4; quem marca que o critério não foi aplicado é o
+        # 'Erro total %' vazio, lido por texto_excede_etm na hora de exibir.
+        val["Erro total %"] = np.nan
+        val["Excede ETM"] = False
+        val["Impacto"] = np.where(
+            _mud, "Interpretação discordante, realizar análise crítica", "Sem impacto")
+        etm = None
+    else:
+        val["Erro total %"] = np.abs((val["R1"] / val["R2"]) - 1) * 100
+        val["Excede ETM"] = val["Erro total %"].abs() > etm if etm is not None else False
+        _exc = np.asarray(val["Excede ETM"], dtype=bool)
+        val["Impacto"] = np.select(
+            [_exc & _mud, _exc & ~_mud, ~_exc & _mud],
+            ["Erro total e Interpretação discordantes, realizar análise crítica",
+             "Erro total discordante, realizar análise crítica",
+             "Interpretação discordante, realizar análise crítica"],
+            default="Sem impacto")
+
     val.insert(0, "Teste", teste)
     val.insert(1, "ETM (%)", etm)
     val.insert(2, "IR", ir_txt)
@@ -439,12 +508,17 @@ def gerar_pdf(grupos, operador: str, data_problema: str, anexos=None) -> bytes:
     def _tabela(detalhe: pd.DataFrame):
         """Monta a Table (flowable) do 'Detalhe por amostra' de um equipamento."""
         df = detalhe.copy()
+        if "Excede ETM" in df.columns and "Erro total %" in df.columns:
+            df["Excede ETM"] = [texto_excede_etm(e, p) for e, p
+                                in zip(df["Excede ETM"], df["Erro total %"])]
+        elif "Excede ETM" in df.columns:
+            df["Excede ETM"] = df["Excede ETM"].map(lambda v: "Sim" if bool(v) else "Não")
         if "Erro total %" in df.columns:
             df["Erro total %"] = pd.to_numeric(df["Erro total %"], errors="coerce").map(
-                lambda v: "" if pd.isna(v) else f"{v:.2f}")
-        for c in ("Excede ETM", "Mudou interpretação"):
-            if c in df.columns:
-                df[c] = df[c].map(lambda v: "Sim" if bool(v) else "Não")
+                lambda v: "—" if pd.isna(v) else f"{v:.2f}")
+        if "Mudou interpretação" in df.columns:
+            df["Mudou interpretação"] = df["Mudou interpretação"].map(
+                lambda v: "Sim" if bool(v) else "Não")
         df = df.astype(str)
         colunas = list(df.columns)
 
@@ -789,12 +863,20 @@ for pos_eq, eq in enumerate(list(st.session_state.imp_equipos)):
                         st.rerun()
 
                 etm, ir_txt, lo, hi, zc_txt, zc_lo, zc_hi = lookup_teste(teste_sel)
+                _so_interp = so_interpretacao(teste_sel)
                 if zc_txt:
                     cE = st.columns(3)
                     cE[2].metric("Zona cinza (indeterminado)", zc_txt)
                 else:
                     cE = st.columns(2)
-                cE[0].metric("Erro Total Máximo (ETM)", f"{etm:.2f} %" if etm is not None else "—")
+                if _so_interp:
+                    cE[0].metric("Avaliação", "Somente interpretação",
+                                 help="Teste sorológico/semiquantitativo: o resultado é um "
+                                      "índice, então o Erro Total Máximo não é aplicado. O "
+                                      "impacto vem só da mudança de interpretação.")
+                else:
+                    cE[0].metric("Erro Total Máximo (ETM)",
+                                 f"{etm:.2f} %" if etm is not None else "—")
                 cE[1].metric("Intervalo de Referência (IR)", ir_txt if ir_txt else "—")
 
                 if replicar:
@@ -950,7 +1032,8 @@ grupos = []   # (equipamento, todos_do_equipamento)
 for _pos, _g in enumerate(grupos_ui, start=1):
     _res = []
     for teste_sel, etm, ir_txt, lo, hi, zc_lo, zc_hi, entrada in _g["blocos"]:
-        r, q = analisar_bloco(entrada, teste_sel, etm, ir_txt, lo, hi, zc_lo, zc_hi)
+        r, q = analisar_bloco(entrada, teste_sel, etm, ir_txt, lo, hi, zc_lo, zc_hi,
+                              so_interp=so_interpretacao(teste_sel))
         _res.append((teste_sel, r, q))
     _incompletos = [(t, q) for (t, r, q) in _res if r is None]
     if _incompletos:
@@ -1000,12 +1083,23 @@ for _pos, (_equip, _todos_eq) in enumerate(grupos, start=1):
         n_etm = int(_todos_eq["Excede ETM"].sum())
         n_interp = int(_todos_eq["Mudou interpretação"].sum())
         n_impacto = int((_todos_eq["Impacto"] != "Sem impacto").sum())
+        # amostras cujo teste não é avaliado pelo erro total (sorologias)
+        _sem_etm = int(_todos_eq["Erro total %"].isna().sum())
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Amostras analisadas", f"{n}")
-        m2.metric("Excedem o ETM", f"{n_etm}")
+        m2.metric("Excedem o ETM", f"{n_etm}",
+                  help=("Conta apenas as amostras avaliadas pelo Erro Total Máximo."
+                        if _sem_etm else None))
         m3.metric("Mudam de interpretação", f"{n_interp}")
         m4.metric("Com impacto (combinado)", f"{n_impacto}")
+
+        if _sem_etm:
+            _testes_si = sorted(_todos_eq.loc[_todos_eq["Erro total %"].isna(),
+                                              "Teste"].unique())
+            st.caption(f"ℹ️ {_sem_etm} de {n} amostra(s) são de teste avaliado **somente "
+                       f"pela interpretação** ({', '.join(_testes_si)}): nessas, o Erro "
+                       "Total Máximo não é aplicado e não entra na contagem acima.")
 
         if n_impacto:
             st.error(f"⚠️ {n_impacto} de {n} amostra(s) **com impacto** em **{_equip}** "
@@ -1025,10 +1119,15 @@ for _pos, (_equip, _todos_eq) in enumerate(grupos, start=1):
         st.dataframe(resumo, use_container_width=True)
 
         tab_eq = _todos_eq[COLS_DETALHE].rename(
-            columns={"R1": "Resultado 1", "R2": "Resultado 2"})
+            columns={"R1": "Resultado 1", "R2": "Resultado 2"}).copy()
+        # Nos testes de interpretação a coluna vira texto ('não se aplica'), porque
+        # um 'Não' sugeriria que o erro total foi avaliado e passou.
+        tab_eq["Excede ETM"] = [texto_excede_etm(e, p) for e, p
+                                in zip(tab_eq["Excede ETM"], tab_eq["Erro total %"])]
         st.markdown("**Detalhe por amostra**")
         st.dataframe(tab_eq.style.format({"Erro total %": "{:.2f}", "Resultado 1": "{:.3f}",
-                                          "Resultado 2": "{:.3f}"}).map(_hl, subset=["Impacto"]),
+                                          "Resultado 2": "{:.3f}"}, na_rep="—")
+                     .map(_hl, subset=["Impacto"]),
                      use_container_width=True)
         tabelas_pdf.append((_equip, tab_eq))
 
@@ -1040,6 +1139,8 @@ export = todos[["Equipamento", "Teste", "ETM (%)", "IR", "Código de barras", "R
                 "Mudou interpretação", "Impacto"]].rename(
     columns={"R1": "Resultado 1", "R2": "Resultado 2"}).copy()
 export.insert(0, "Operador", operador)
+export["Excede ETM"] = [texto_excede_etm(e, p) for e, p
+                        in zip(export["Excede ETM"], export["Erro total %"])]
 export["Erro total %"] = export["Erro total %"].round(2)
 
 # Nome padrão dos arquivos: "Análise de Impacto [equipamentos] - [data DD-MM-AAAA]".
